@@ -63,16 +63,19 @@ def brute_force_worker(start_key, end_key, target_address, shared_count, stop_ev
         
         # Batch processing for efficiency
         batch_size = 1000
+        last_checked = {"key": "", "address": ""}
         for _ in range(batch_size):
             key = random.randint(start_key, end_key)
             address = BitcoinEngine.private_to_address(key)
+            last_checked = {"key": hex(key), "address": address}
             
             if address == target_address:
-                result_queue.put({"key": hex(key), "address": address})
+                result_queue.put({"key": hex(key), "address": address, "type": "found"})
                 found_event.set()
                 stop_event.set()
                 return
 
+        result_queue.put({"key": last_checked["key"], "address": last_checked["address"], "type": "update"})
         with shared_count.get_lock():
             shared_count.value += batch_size
 
@@ -95,7 +98,8 @@ class ProcessManager:
         
         try:
             start_key = int(start_key_hex, 16)
-            end_key = int(end_key_hex, 16)
+            # End Key 미만 처리를 위해 1을 뺌
+            end_key = int(end_key_hex, 16) - 1
         except ValueError:
             return "Invalid hexadecimal format"
 
@@ -135,13 +139,20 @@ class ProcessManager:
         rate = count / elapsed if elapsed > 0 else 0
         
         found_data = None
-        if not self.result_queue.empty():
-            found_data = self.result_queue.get()
+        latest_data = None
+        # 큐에서 모든 최신 데이터를 비우고 마지막 데이터와 'found' 데이터 추출
+        while not self.result_queue.empty():
+            item = self.result_queue.get()
+            if item["type"] == "found":
+                found_data = item
+            else:
+                latest_data = item
             
         return {
             "count": count,
             "rate": round(rate, 2),
             "found": found_data,
+            "latest": latest_data,
             "is_running": len(self.processes) > 0 and not self.stop_event.is_set(),
             "is_paused": self.pause_event.is_set()
         }
@@ -198,7 +209,7 @@ async def main_gui(page: ft.Page):
     start_key_hidden = ft.Text(hex(2**70), visible=False)
     end_key_hidden = ft.Text(hex(2**71), visible=False)
 
-    target_addr_input = ft.TextField(label="Target Address", value="1PWo3JeB9jrGwfHDNpdGK54CRas7fsVzXU", border_color="green")
+    target_addr_input = ft.TextField(label="Target Address", value="1PWo3JeB9jrGwfHDNpdGK54CRas7fsVzXU", border_color="green", expand=True)
     
     cpu_count = mp.cpu_count()
     process_slider = ft.Slider(min=1, max=cpu_count, divisions=cpu_count-1, label="{value} Processes", value=round(cpu_count/2))
@@ -206,6 +217,14 @@ async def main_gui(page: ft.Page):
     status_text = ft.Text("상태: 대기 중", color="grey", size=16)
     count_text = ft.Text("시도 횟수: 0", size=20, weight=ft.FontWeight.BOLD)
     rate_text = ft.Text("속도: 0 key/s", size=16)
+
+    search_box = ft.Container(
+        content=ft.Text("검색 중인 데이터가 여기에 표시됩니다.", color="white70"),
+        bgcolor="black",
+        padding=10,
+        border_radius=5,
+        expand=True
+    )
     
     result_box = ft.Container(
         content=ft.Text("결과가 여기에 표시됩니다.", color="white70"),
@@ -222,6 +241,12 @@ async def main_gui(page: ft.Page):
                 count_text.value = f"시도 횟수: {stats['count']:,}"
                 rate_text.value = f"속도: {stats['rate']:,} key/s"
                 
+                if stats['latest']:
+                    search_box.content = ft.Column([
+                        ft.Text(f"Last Key: {stats['latest']['key']}", size=12, color="blue"),
+                        ft.Text(f"Last Addr: {stats['latest']['address']}", size=12, color="blue"),
+                    ])
+
                 if stats['found']:
                     status_text.value = "🎯 FOUND! 축하합니다!"
                     status_text.color = "green"
@@ -289,7 +314,7 @@ async def main_gui(page: ft.Page):
                 ft.Column([start_power_input, start_key_display]),
                 ft.Column([end_power_input, end_key_display]),
             ], alignment=ft.MainAxisAlignment.START),
-            target_addr_input,
+            ft.Row([target_addr_input]),
             ft.Text("프로세스 수 선택:"),
             process_slider,
             ft.Row([start_btn, pause_btn, stop_btn], alignment=ft.MainAxisAlignment.CENTER),
@@ -297,6 +322,8 @@ async def main_gui(page: ft.Page):
             status_text,
             count_text,
             rate_text,
+            ft.Text("검색한 결과:"),
+            search_box,
             ft.Text("발견된 결과:"),
             result_box
         ], scroll=ft.ScrollMode.AUTO)
