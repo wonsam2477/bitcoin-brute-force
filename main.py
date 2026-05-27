@@ -3,135 +3,267 @@ import json
 import hashlib
 import random
 import signal
+import time
 import multiprocessing as mp
 import ecdsa
+import flet as ft
+import asyncio
 
 # ==============================
-# 설정 (퍼즐 조건 반영)
+# Bitcoin Logic Engine
 # ==============================
-START_KEY = int("400000000000000000", 16)
-END_KEY   = int("7fffffffffffffffff", 16)
+class BitcoinEngine:
+    ALPHABET = '123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz'
 
-TARGET_ADDRESS = "1PWo3JeB9jrGwfHDNpdGK54CRas7fsVzXU"
+    @staticmethod
+    def base58_encode(b):
+        num = int.from_bytes(b, 'big')
+        encode = ''
+        while num > 0:
+            num, rem = divmod(num, 58)
+            encode = BitcoinEngine.ALPHABET[rem] + encode
+        for byte in b:
+            if byte == 0:
+                encode = '1' + encode
+            else:
+                break
+        return encode
 
-RESULT_FILE = "result.json"
+    @staticmethod
+    def private_to_address(private_key_int):
+        private_key_bytes = private_key_int.to_bytes(32, 'big')
+        sk = ecdsa.SigningKey.from_string(private_key_bytes, curve=ecdsa.SECP256k1)
+        vk = sk.verifying_key
+        x = vk.to_string()[:32]
+        y = vk.to_string()[32:]
 
-NUM_PROCESSES = round(mp.cpu_count() / 2)
-
-# Bloom Filter 설정
-BLOOM_SIZE = 10_000_000  # 비트 수
-HASH_COUNT = 3
-
-# ==============================
-# Base58
-# ==============================
-ALPHABET = '123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz'
-
-def base58_encode(b):
-    num = int.from_bytes(b, 'big')
-    encode = ''
-    while num > 0:
-        num, rem = divmod(num, 58)
-        encode = ALPHABET[rem] + encode
-
-    for byte in b:
-        if byte == 0:
-            encode = '1' + encode
+        # compressed public key
+        if int.from_bytes(y, 'big') % 2 == 0:
+            public_key = b'\x02' + x
         else:
-            break
-    return encode
+            public_key = b'\x03' + x
 
-
-# ==============================
-# private key → compressed address
-# ==============================
-def private_to_address(private_key_int):
-    private_key_bytes = private_key_int.to_bytes(32, 'big')
-
-    sk = ecdsa.SigningKey.from_string(private_key_bytes, curve=ecdsa.SECP256k1)
-    vk = sk.verifying_key
-
-    x = vk.to_string()[:32]
-    y = vk.to_string()[32:]
-
-    # compressed public key
-    if int.from_bytes(y, 'big') % 2 == 0:
-        public_key = b'\x02' + x
-    else:
-        public_key = b'\x03' + x
-
-    sha256 = hashlib.sha256(public_key).digest()
-    ripemd160 = hashlib.new('ripemd160', sha256).digest()
-
-    versioned = b'\x00' + ripemd160
-    checksum = hashlib.sha256(hashlib.sha256(versioned).digest()).digest()[:4]
-
-    address_bytes = versioned + checksum
-    return base58_encode(address_bytes)
-
+        sha256 = hashlib.sha256(public_key).digest()
+        ripemd160 = hashlib.new('ripemd160', sha256).digest()
+        versioned = b'\x00' + ripemd160
+        checksum = hashlib.sha256(hashlib.sha256(versioned).digest()).digest()[:4]
+        return BitcoinEngine.base58_encode(versioned + checksum)
 
 # ==============================
-# 결과 저장
+# Worker Process
 # ==============================
-def save_result(key, address, count):
-    with open(RESULT_FILE, "w") as f:
-        json.dump({
-            "private_key": hex(key),
-            "address": address,
-            "attempts": count
-        }, f)
-
-# ==============================
-# 워커
-# ==============================
-def worker(count, stop_event):
+def brute_force_worker(start_key, end_key, target_address, shared_count, stop_event, pause_event, found_event, result_queue):
     while not stop_event.is_set():
-        key = random.randint(START_KEY, END_KEY)
+        if pause_event.is_set():
+            time.sleep(0.5)
+            continue
+        
+        # Batch processing for efficiency
+        batch_size = 1000
+        for _ in range(batch_size):
+            key = random.randint(start_key, end_key)
+            address = BitcoinEngine.private_to_address(key)
+            
+            if address == target_address:
+                result_queue.put({"key": hex(key), "address": address})
+                found_event.set()
+                stop_event.set()
+                return
 
-        address = private_to_address(key)
-
-        with count.get_lock():
-            count.value += 1
-            c = count.value
-
-        if c % 10000 == 0:
-            print(f"[{c}] Trying key: {hex(key)}, address: {address}")
-
-        if address == TARGET_ADDRESS:
-            print("🎯 FOUND! CONGRATULATION!!!!!!!")
-            print(f"Key: {hex(key)}")
-
-            save_result(key, address, c)
-            stop_event.set()
-            return
-
+        with shared_count.get_lock():
+            shared_count.value += batch_size
 
 # ==============================
-# 메인
+# Process Manager
 # ==============================
-def main():
-    manager = mp.Manager()
+class ProcessManager:
+    def __init__(self):
+        self.processes = []
+        self.manager = mp.Manager()
+        self.shared_count = mp.Value('L', 0)
+        self.stop_event = mp.Event()
+        self.pause_event = mp.Event()
+        self.found_event = mp.Event()
+        self.result_queue = self.manager.Queue()
+        self.start_time = 0
 
-    count = mp.Value('L', 0)
-    stop_event = mp.Event()
+    def start(self, start_key_hex, end_key_hex, target_address, num_processes):
+        self.stop_all()
+        
+        try:
+            start_key = int(start_key_hex, 16)
+            end_key = int(end_key_hex, 16)
+        except ValueError:
+            return "Invalid hexadecimal format"
 
-    processes = []
+        self.shared_count.value = 0
+        self.stop_event.clear()
+        self.pause_event.clear()
+        self.found_event.clear()
+        self.start_time = time.time()
+        
+        self.processes = []
+        for _ in range(num_processes):
+            p = mp.Process(
+                target=brute_force_worker, 
+                args=(start_key, end_key, target_address, self.shared_count, 
+                      self.stop_event, self.pause_event, self.found_event, self.result_queue)
+            )
+            p.start()
+            self.processes.append(p)
+        return None
 
-    for _ in range(NUM_PROCESSES):
-        p = mp.Process(target=worker, args=(count, stop_event))
-        p.start()
-        processes.append(p)
+    def pause(self):
+        self.pause_event.set()
 
-    def handler(sig, frame):
-        print("\n⛔ 종료 요청. 프로세스 정리 중...")
-        stop_event.set()
+    def resume(self):
+        self.pause_event.clear()
 
-    signal.signal(signal.SIGINT, handler)
+    def stop_all(self):
+        self.stop_event.set()
+        for p in self.processes:
+            p.terminate()
+            p.join()
+        self.processes = []
 
-    for p in processes:
-        p.join()
+    def get_stats(self):
+        count = self.shared_count.value
+        elapsed = time.time() - self.start_time if self.start_time > 0 else 0
+        rate = count / elapsed if elapsed > 0 else 0
+        
+        found_data = None
+        if not self.result_queue.empty():
+            found_data = self.result_queue.get()
+            
+        return {
+            "count": count,
+            "rate": round(rate, 2),
+            "found": found_data,
+            "is_running": len(self.processes) > 0 and not self.stop_event.is_set(),
+            "is_paused": self.pause_event.is_set()
+        }
 
-    print(f"총 시도 횟수: {count.value}")
+# ==============================
+# Flet GUI App
+# ==============================
+async def main_gui(page: ft.Page):
+    page.title = "Bitcoin Puzzle Solver"
+    page.theme_mode = ft.ThemeMode.DARK
+    page.window_width = 600
+    page.window_height = 800
+    page.padding = 30
+
+    pm = ProcessManager()
+
+    # UI Elements
+    start_key_input = ft.TextField(label="Start Key (Hex)", value="400000000000000000", border_color="blue")
+    end_key_input = ft.TextField(label="End Key (Hex)", value="7fffffffffffffffff", border_color="blue")
+    target_addr_input = ft.TextField(label="Target Address", value="1PWo3JeB9jrGwfHDNpdGK54CRas7fsVzXU", border_color="green")
+    
+    cpu_count = mp.cpu_count()
+    process_slider = ft.Slider(min=1, max=cpu_count, divisions=cpu_count-1, label="{value} Processes", value=round(cpu_count/2))
+    
+    status_text = ft.Text("상태: 대기 중", color="grey", size=16)
+    count_text = ft.Text("시도 횟수: 0", size=20, weight="bold")
+    rate_text = ft.Text("속도: 0 key/s", size=16)
+    
+    result_box = ft.Container(
+        content=ft.Text("결과가 여기에 표시됩니다.", color="white70"),
+        bgcolor="black",
+        padding=10,
+        border_radius=5,
+        expand=True
+    )
+
+    async def update_stats():
+        while True:
+            if len(pm.processes) > 0:
+                stats = pm.get_stats()
+                count_text.value = f"시도 횟수: {stats['count']:,}"
+                rate_text.value = f"속도: {stats['rate']:,} key/s"
+                
+                if stats['found']:
+                    status_text.value = "🎯 FOUND! 축하합니다!"
+                    status_text.color = "green"
+                    result_box.content = ft.Column([
+                        ft.Text(f"Address: {stats['found']['address']}", color="yellow", weight="bold"),
+                        ft.Text(f"Private Key: {stats['found']['key']}", color="yellow", weight="bold", selectable=True),
+                    ])
+                    # Save to file
+                    with open("result.json", "w") as f:
+                        json.dump(stats['found'], f)
+                    
+                    start_btn.disabled = False
+                    pause_btn.disabled = True
+                    stop_btn.disabled = True
+                    
+                page.update()
+            await asyncio.sleep(0.5)
+
+    def on_start_click(e):
+        err = pm.start(start_key_input.value, end_key_input.value, target_addr_input.value, int(process_slider.value))
+        if err:
+            page.snack_bar = ft.SnackBar(ft.Text(err))
+            page.snack_bar.open = True
+        else:
+            status_text.value = "🚀 연산 중..."
+            status_text.color = "blue"
+            start_btn.disabled = True
+            pause_btn.disabled = False
+            stop_btn.disabled = False
+            pause_btn.text = "일시정지"
+        page.update()
+
+    def on_pause_click(e):
+        if pm.pause_event.is_set():
+            pm.resume()
+            status_text.value = "🚀 연산 중..."
+            status_text.color = "blue"
+            pause_btn.text = "일시정지"
+        else:
+            pm.pause()
+            status_text.value = "⏸️ 일시정지됨"
+            status_text.color = "orange"
+            pause_btn.text = "재개"
+        page.update()
+
+    def on_stop_click(e):
+        pm.stop_all()
+        status_text.value = "⛔ 중단됨"
+        status_text.color = "red"
+        start_btn.disabled = False
+        pause_btn.disabled = True
+        stop_btn.disabled = True
+        page.update()
+
+    start_btn = ft.ElevatedButton("시작", icon=ft.icons.PLAY_ARROW, on_click=on_start_click, bgcolor="blue", color="white")
+    pause_btn = ft.ElevatedButton("일시정지", icon=ft.icons.PAUSE, on_click=on_pause_click, disabled=True)
+    stop_btn = ft.ElevatedButton("중단", icon=ft.icons.STOP, on_click=on_stop_click, disabled=True, bgcolor="red", color="white")
+
+    # Layout
+    page.add(
+        ft.Column([
+            ft.Text("Bitcoin Brute Force Solver", size=30, weight="bold"),
+            ft.Divider(),
+            start_key_input,
+            end_key_input,
+            target_addr_input,
+            ft.Text("프로세스 수 선택:"),
+            process_slider,
+            ft.Row([start_btn, pause_btn, stop_btn], alignment=ft.MainAxisAlignment.CENTER),
+            ft.Divider(),
+            status_text,
+            count_text,
+            rate_text,
+            ft.Text("발견된 결과:"),
+            result_box
+        ], scroll=ft.ScrollMode.AUTO)
+    )
+
+    # Start background stats update
+    asyncio.create_task(update_stats())
 
 if __name__ == "__main__":
-    main()
+    # Multiprocessing support for macOS/Windows
+    mp.freeze_support()
+    ft.app(target=main_gui)
