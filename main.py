@@ -152,15 +152,52 @@ class ProcessManager:
 async def main_gui(page: ft.Page):
     page.title = "Bitcoin Puzzle Solver"
     page.theme_mode = ft.ThemeMode.DARK
-    page.window_width = 600
-    page.window_height = 800
+    page.window_width = 650
+    page.window_height = 900
     page.padding = 30
 
     pm = ProcessManager()
 
     # UI Elements
-    start_key_input = ft.TextField(label="Start Key (Hex)", value="400000000000000000", border_color="blue")
-    end_key_input = ft.TextField(label="End Key (Hex)", value="7fffffffffffffffff", border_color="blue")
+    def power_of_two_to_hex(power_str):
+        try:
+            power = int(power_str)
+            return hex(2**power)
+        except:
+            return ""
+
+    def on_power_change(e):
+        start_hex = power_of_two_to_hex(start_power_input.value)
+        end_hex = power_of_two_to_hex(end_power_input.value)
+        
+        start_key_display.value = f"Hex: {start_hex}"
+        end_key_display.value = f"Hex: {end_hex}"
+        
+        # 실제 연산에 사용될 값 업데이트
+        start_key_hidden.value = start_hex
+        end_key_hidden.value = end_hex
+        page.update()
+
+    start_power_input = ft.TextField(
+        label="Start Key (2의 n승)", 
+        value="70", 
+        on_change=on_power_change,
+        width=250
+    )
+    end_power_input = ft.TextField(
+        label="End Key (2의 n승)", 
+        value="71", 
+        on_change=on_power_change,
+        width=250
+    )
+    
+    start_key_display = ft.Text(f"Hex: {hex(2**70)}", color="blue", size=12)
+    end_key_display = ft.Text(f"Hex: {hex(2**71)}", color="blue", size=12)
+    
+    # 실제 연산에 전달할 헥사값 저장용
+    start_key_hidden = ft.Text(hex(2**70), visible=False)
+    end_key_hidden = ft.Text(hex(2**71), visible=False)
+
     target_addr_input = ft.TextField(label="Target Address", value="1PWo3JeB9jrGwfHDNpdGK54CRas7fsVzXU", border_color="green")
     
     cpu_count = mp.cpu_count()
@@ -204,7 +241,7 @@ async def main_gui(page: ft.Page):
             await asyncio.sleep(0.5)
 
     def on_start_click(e):
-        err = pm.start(start_key_input.value, end_key_input.value, target_addr_input.value, int(process_slider.value))
+        err = pm.start(start_key_hidden.value, end_key_hidden.value, target_addr_input.value, int(process_slider.value))
         if err:
             page.snack_bar = ft.SnackBar(ft.Text(err))
             page.snack_bar.open = True
@@ -239,17 +276,19 @@ async def main_gui(page: ft.Page):
         stop_btn.disabled = True
         page.update()
 
-    start_btn = ft.ElevatedButton("시작", icon=ft.icons.Icons.PLAY_ARROW, on_click=on_start_click, bgcolor="blue", color="white")
-    pause_btn = ft.ElevatedButton("일시정지", icon=ft.icons.Icons.PAUSE, on_click=on_pause_click, disabled=True)
-    stop_btn = ft.ElevatedButton("중단", icon=ft.icons.Icons.STOP, on_click=on_stop_click, disabled=True, bgcolor="red", color="white")
+    start_btn = ft.Button("시작", icon=ft.icons.Icons.PLAY_ARROW, on_click=on_start_click, bgcolor="blue", color="white")
+    pause_btn = ft.Button("일시정지", icon=ft.icons.Icons.PAUSE, on_click=on_pause_click, disabled=True)
+    stop_btn = ft.Button("중단", icon=ft.icons.Icons.STOP, on_click=on_stop_click, disabled=True, bgcolor="red", color="white")
 
     # Layout
     page.add(
         ft.Column([
             ft.Text("Bitcoin Brute Force Solver", size=30, weight=ft.FontWeight.BOLD),
             ft.Divider(),
-            start_key_input,
-            end_key_input,
+            ft.Row([
+                ft.Column([start_power_input, start_key_display]),
+                ft.Column([end_power_input, end_key_display]),
+            ], alignment=ft.MainAxisAlignment.START),
             target_addr_input,
             ft.Text("프로세스 수 선택:"),
             process_slider,
