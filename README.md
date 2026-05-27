@@ -1,6 +1,7 @@
 # Bitcoin Brute Force Puzzle Solver (GUI)
 
 현대적인 GUI 기반의 비트코인 퍼즐 해독기입니다.
+이 툴은 [Bitcoin Puzzle Transaction](https://privatekeys.pw/puzzles/bitcoin-puzzle-tx?table=0&status=unsolved)에서 제공하는 퍼즐들을 풀기 위해 설계되었습니다.
 
 ## 주요 기능
 - **GUI 지원**: Flet을 이용한 크로스플랫폼 인터페이스
