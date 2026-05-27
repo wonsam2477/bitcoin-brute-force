@@ -1,3 +1,13 @@
 .venv/
 .idea/
 .env
+build/
+dist/
+__pycache__/
+*.spec
+*.pyc
+*.pyo
+*.log
+*.egg-info/
+*.DS_Store
+*.vscode/

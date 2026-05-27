@@ -9,6 +9,9 @@ import ecdsa
 import flet as ft
 import asyncio
 
+from flet import FontWeight
+
+
 # ==============================
 # Bitcoin Logic Engine
 # ==============================
@@ -164,7 +167,7 @@ async def main_gui(page: ft.Page):
     process_slider = ft.Slider(min=1, max=cpu_count, divisions=cpu_count-1, label="{value} Processes", value=round(cpu_count/2))
     
     status_text = ft.Text("상태: 대기 중", color="grey", size=16)
-    count_text = ft.Text("시도 횟수: 0", size=20, weight="bold")
+    count_text = ft.Text("시도 횟수: 0", size=20, weight=ft.FontWeight.BOLD)
     rate_text = ft.Text("속도: 0 key/s", size=16)
     
     result_box = ft.Container(
@@ -186,8 +189,8 @@ async def main_gui(page: ft.Page):
                     status_text.value = "🎯 FOUND! 축하합니다!"
                     status_text.color = "green"
                     result_box.content = ft.Column([
-                        ft.Text(f"Address: {stats['found']['address']}", color="yellow", weight="bold"),
-                        ft.Text(f"Private Key: {stats['found']['key']}", color="yellow", weight="bold", selectable=True),
+                        ft.Text(f"Address: {stats['found']['address']}", color="yellow", weight=ft.FontWeight.BOLD),
+                        ft.Text(f"Private Key: {stats['found']['key']}", color="yellow", weight=ft.FontWeight.BOLD, selectable=True),
                     ])
                     # Save to file
                     with open("result.json", "w") as f:
@@ -236,14 +239,14 @@ async def main_gui(page: ft.Page):
         stop_btn.disabled = True
         page.update()
 
-    start_btn = ft.ElevatedButton("시작", icon=ft.icons.PLAY_ARROW, on_click=on_start_click, bgcolor="blue", color="white")
-    pause_btn = ft.ElevatedButton("일시정지", icon=ft.icons.PAUSE, on_click=on_pause_click, disabled=True)
-    stop_btn = ft.ElevatedButton("중단", icon=ft.icons.STOP, on_click=on_stop_click, disabled=True, bgcolor="red", color="white")
+    start_btn = ft.ElevatedButton("시작", icon=ft.icons.Icons.PLAY_ARROW, on_click=on_start_click, bgcolor="blue", color="white")
+    pause_btn = ft.ElevatedButton("일시정지", icon=ft.icons.Icons.PAUSE, on_click=on_pause_click, disabled=True)
+    stop_btn = ft.ElevatedButton("중단", icon=ft.icons.Icons.STOP, on_click=on_stop_click, disabled=True, bgcolor="red", color="white")
 
     # Layout
     page.add(
         ft.Column([
-            ft.Text("Bitcoin Brute Force Solver", size=30, weight="bold"),
+            ft.Text("Bitcoin Brute Force Solver", size=30, weight=ft.FontWeight.BOLD),
             ft.Divider(),
             start_key_input,
             end_key_input,
@@ -266,4 +269,4 @@ async def main_gui(page: ft.Page):
 if __name__ == "__main__":
     # Multiprocessing support for macOS/Windows
     mp.freeze_support()
-    ft.app(target=main_gui)
+    ft.run(main=main_gui)
